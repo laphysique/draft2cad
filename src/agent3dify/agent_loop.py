@@ -16,6 +16,7 @@ from langchain.chat_models import init_chat_model
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
+from .config import model_settings
 from .execution_guard import StopRunRequested
 
 if TYPE_CHECKING:
@@ -51,7 +52,7 @@ class Agent:
         self.tools = {tool.name: tool for tool in tools}
         self.reporter = reporter
         self.max_steps = max_steps
-        chat_model = init_chat_model(model)
+        chat_model = init_chat_model(model, **model_settings(model))
         self.llm = chat_model.bind_tools(tools) if tools else chat_model
 
     def run(self, task: str) -> str:

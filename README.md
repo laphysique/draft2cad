@@ -51,6 +51,25 @@ uv run draft2cad \
   --verifier-model google_genai:gemini-3.1-flash-preview
 ```
 
+### Model backends
+
+Each agent's model is `<provider>:<model>`, set on the command line or in `.env` (`SUPERVISOR_MODEL`, `VIEW_DETECTOR_MODEL`, `BUILDER_MODEL`, `VERIFIER_MODEL`). Command-line flags override `.env`.
+
+| Provider prefix | Example | Key |
+|---|---|---|
+| `openai:` | `openai:gpt-5` | `OPENAI_API_KEY` |
+| `google_genai:` | `google_genai:gemini-3-flash-preview` | `GOOGLE_API_KEY` |
+| `anthropic:` | `anthropic:claude-sonnet-5-5` | `ANTHROPIC_API_KEY` |
+| `ollama:` | `ollama:qwen3.5:27b` | none (local Ollama server) |
+
+Extra settings go in `MODEL_SETTINGS`, a JSON object keyed by provider or full model name; exact model names override provider settings:
+
+```bash
+MODEL_SETTINGS='{"ollama": {"num_ctx": 32768}}'
+```
+
+Raise `num_ctx` for Ollama models: the agents keep every image they read in their conversation, and a small context window silently drops the oldest messages.
+
 ## Demo
 
 ### Input

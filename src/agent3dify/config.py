@@ -1,16 +1,51 @@
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
+from typing import Any
 
 
 DEFAULT_SUPERVISOR_MODEL = "openai:gpt-5"
 DEFAULT_BUILDER_MODEL = "google_genai:gemini-3.1-pro-preview"
 DEFAULT_VERIFIER_MODEL = "google_genai:gemini-3-flash-preview"
 
+MODEL_SETTINGS_ENV_VAR = "MODEL_SETTINGS"
+
 
 def _read_env_var(name: str, default: str | None = None) -> str | None:
     return os.environ.get(name, default)
+
+
+def model_settings(model: str) -> dict[str, Any]:
+    """Extra keyword arguments for init_chat_model, read from MODEL_SETTINGS.
+
+    MODEL_SETTINGS is a JSON object. Each key is a provider prefix (such as
+    "ollama") or a full model name (such as "ollama:qwen3.5:27b"); each value is
+    the keyword arguments for that provider or model, for example
+    {"ollama": {"num_ctx": 32768}, "anthropic:claude-sonnet-5-5": {"max_tokens": 16000}}.
+    Provider settings apply first; settings for the exact model name override them.
+    """
+    raw = _read_env_var(MODEL_SETTINGS_ENV_VAR)
+    if not raw or not raw.strip():
+        return {}
+    try:
+        table = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{MODEL_SETTINGS_ENV_VAR} is not valid JSON: {exc}") from exc
+    if not isinstance(table, dict):
+        raise ValueError(f"{MODEL_SETTINGS_ENV_VAR} must be a JSON object keyed by provider or model name.")
+
+    settings: dict[str, Any] = {}
+    provider, separator, _ = model.partition(":")
+    for key in ((provider,) if separator else ()) + (model,):
+        value = table.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise ValueError(f"{MODEL_SETTINGS_ENV_VAR}[{key!r}] must be a JSON object of keyword arguments.")
+        settings.update(value)
+    return settings
 
 @dataclass(frozen=True, slots=True)
 class AgentModels:

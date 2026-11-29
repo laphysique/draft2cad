@@ -175,8 +175,10 @@ class ChatModelViewDetector:
         from langchain.chat_models import init_chat_model
         from langchain_core.messages import HumanMessage
 
+        from .config import model_settings
+
         if self._chat_model is None:
-            self._chat_model = init_chat_model(self.model)
+            self._chat_model = init_chat_model(self.model, **model_settings(self.model))
 
         encoded = base64.b64encode(image_to_png_bytes(image)).decode("ascii")
         message = HumanMessage(
