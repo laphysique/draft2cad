@@ -8,7 +8,7 @@ This project is a development of [cad3dify](https://github.com/neka-nat/cad3dify
 - CadQuery Builder
 - Render Verifier
 
-The image_editor Tool is an optional preprocessing tool: `extract_outline` and `custom` use image editing, while `extract_view` uses Gemini image understanding to detect a target view and crop it deterministically. The Render Verifier is an optional review subagent.
+The image_editor Tool is an optional preprocessing tool: `extract_outline` makes a black-and-white copy of the drawing with plain image processing, while `extract_view` asks a vision model (`VIEW_DETECTOR_MODEL`, by default the supervisor model) to find a target view and crops it deterministically. The Render Verifier is an optional review subagent.
 
 The CadQuery Builder is the primary subagent. It is responsible for building the 3D model from the drawing image with optional preprocessing views and verifier guidance.
 
@@ -26,7 +26,7 @@ flowchart TD
 
 ```bash
 uv sync
-cp .env.example .env
+cp .env.sample .env
 # Edit .env to set your API keys
 ```
 
@@ -44,7 +44,6 @@ Run the agent with custom models:
 uv run agent3dify \
   --drawing data/b9-1.png \
   --model openai:gpt-5 \
-  --image-editor-model gemini-3-pro-image-preview \
   --view-detector-model gemini-3-flash-preview \
   --builder-model google_genai:gemini-3.1-pro-preview \
   --verifier-model google_genai:gemini-3.1-flash-preview

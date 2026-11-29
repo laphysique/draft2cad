@@ -20,13 +20,9 @@ WORKSPACE_DIRS = [
     "generated",
     "artifacts/projections",
     "review",
-    "skills/builder",
-    "skills/verifier",
 ]
 
 WORKSPACE_RESOURCE_MAP = {
-    "skills/builder/SKILL.md": "skills/builder/SKILL.md",
-    "skills/verifier/SKILL.md": "skills/verifier/SKILL.md",
     "templates/model_template.py": "templates/model_template.py",
 }
 
@@ -41,7 +37,10 @@ class Workspace:
     def resolve_path(self, path_str: str) -> Path:
         relative_path = Path(path_str.lstrip("/"))
         resolved = (self.root / relative_path).resolve()
-        resolved.relative_to(self.root)
+        if not resolved.is_relative_to(self.root):
+            raise ValueError(
+                f"{path_str} is outside the workspace. Use workspace paths such as input/reference.png."
+            )
         return resolved
 
     def list_interesting_files(self) -> list[Path]:

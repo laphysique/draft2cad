@@ -20,12 +20,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Model for the supervisor agent. Overrides SUPERVISOR_MODEL or AGENT_MODEL.",
     )
     parser.add_argument(
-        "--image-editor-model",
-        help="Model for the image_editor tool. Overrides IMAGE_EDITOR_MODEL.",
-    )
-    parser.add_argument(
         "--view-detector-model",
-        help="Model for extract_view detection. Overrides VIEW_DETECTOR_MODEL.",
+        help="Vision model that finds views for extract_view. Overrides VIEW_DETECTOR_MODEL. Defaults to the supervisor model.",
     )
     parser.add_argument(
         "--builder-model",
@@ -46,7 +42,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     load_dotenv()
     models = AgentModels.from_env().with_overrides(
         supervisor=args.supervisor_model,
-        image_editor=args.image_editor_model,
         view_detector=args.view_detector_model,
         builder=args.builder_model,
         verifier=args.verifier_model,

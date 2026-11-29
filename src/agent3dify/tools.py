@@ -1,34 +1,27 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 from pathlib import PurePosixPath
 
 import numpy as np
 from PIL import Image, ImageOps
 from langchain.tools import tool
 
+from .agent_loop import ImageContent
 from .image_editor import (
-    GoogleGenAIImageEditor,
-    GoogleGenAIViewDetector,
+    ChatModelViewDetector,
     DetectedView,
-    ImageEditorBackend,
     ViewDetectorBackend,
-    build_image_edit_prompt,
     crop_detected_view,
+    extract_outline,
     load_editor_input_images,
     save_generated_image,
     validate_generated_image,
 )
 from .image_compare import edge_mask, iou, load_image, make_diff_board, mask_from_gray, normalize_for_compare
 from .workspace import Workspace
-
-
-def _is_reference_view_output(output_path: str) -> bool:
-    normalized = PurePosixPath("/" + output_path.lstrip("/"))
-    if normalized.parent.as_posix() != "/preprocessed":
-        return False
-    stem = normalized.stem.lower()
-    return "_ref" in stem
 
 
 def make_crop_reference_view_tool(workspace: Workspace):
@@ -135,105 +128,57 @@ def make_preprocess_reference_image_tool(workspace: Workspace):
 def make_image_editor_tool(
     workspace: Workspace,
     *,
-    model_name: str,
     view_detector_model: str,
-    backend: ImageEditorBackend | None = None,
     detector_backend: ViewDetectorBackend | None = None,
 ):
-    editor_backend = backend or GoogleGenAIImageEditor(model=model_name)
-    view_detector = detector_backend or GoogleGenAIViewDetector(model=view_detector_model)
+    view_detector = detector_backend or ChatModelViewDetector(model=view_detector_model)
 
     @tool(parse_docstring=True)
     def image_editor(
         operation: str,
-        input_paths: list[str],
+        input_path: str,
         output_path: str,
         view_name: str | None = None,
-        instruction: str | None = None,
     ) -> dict:
-        """Edit a drawing image or extract a view, then save the result into the workspace.
+        """Clean up a drawing image or crop one view out of it, then save the result into the workspace.
 
         Args:
-            operation: One of extract_outline, extract_view, or custom.
-            input_paths: Workspace-relative image paths used as editing inputs. extract_view requires exactly one source image.
-            output_path: Workspace-relative PNG path for the result.
-            view_name: Required when operation is extract_view and names the orthographic view to detect and crop.
-            instruction: Required when operation is custom.
+            operation: extract_outline (black-and-white copy of the drawing, without grey shading or noise) or extract_view (find one orthographic view and crop it).
+            input_path: Workspace path of the source image, for example input/reference.png.
+            output_path: Workspace path for the result PNG, for example preprocessed/front_ref.png.
+            view_name: Required for extract_view: front, top, right, left, bottom, rear or isometric.
         """
-        if not input_paths:
-            raise ValueError("input_paths must contain at least one image path.")
-
         normalized_operation = operation.strip().lower()
-        if normalized_operation == "custom" and _is_reference_view_output(output_path):
-            return {
-                "ok": False,
-                "operation": operation,
-                "output_path": output_path,
-                "input_paths": input_paths,
-                "error": (
-                    "custom cannot be used to create or overwrite reference view crops under /preprocessed/*. "
-                    "Use extract_view, or proceed without that reference view."
-                ),
-            }
-
-        prompt = build_image_edit_prompt(
-            operation=operation,
-            view_name=view_name,
-            instruction=instruction,
-        )
-        source_paths = [workspace.resolve_path(path_str) for path_str in input_paths]
+        payload: dict = {"operation": normalized_operation, "input_path": input_path, "output_path": output_path}
+        source = workspace.resolve_path(input_path)
         output_file = workspace.resolve_path(output_path)
+        if not source.is_file():
+            return {**payload, "ok": False, "error": f"{input_path} does not exist."}
+        image = load_editor_input_images([source])[0]
 
-        images = load_editor_input_images(source_paths)
-        text_response: str | None = None
-        detection: DetectedView | None = None
-        crop_box: tuple[int, int, int, int] | None = None
-
-        if normalized_operation == "extract_view":
-            if len(images) != 1:
-                raise ValueError("extract_view requires exactly one input image.")
+        if normalized_operation == "extract_outline":
+            result = extract_outline(image)
+        elif normalized_operation == "extract_view":
             if not view_name:
-                raise ValueError("view_name is required for operation='extract_view'")
-            try:
-                detection = view_detector.detect(view_name=view_name, image=images[0])
-                generated_image, crop_box = crop_detected_view(images[0], detection)
-            except RuntimeError as exc:
-                return {
-                    "ok": False,
-                    "operation": operation,
-                    "output_path": output_path,
-                    "input_paths": input_paths,
-                    "prompt": prompt,
-                    "view_name": view_name,
-                    "error": str(exc),
-                }
-        else:
-            generated_image, text_response = editor_backend.edit(prompt=prompt, images=images)
-
-        validate_generated_image(generated_image)
-        save_generated_image(generated_image, output_file)
-
-        payload = {
-            "ok": True,
-            "operation": operation,
-            "output_path": output_path,
-            "input_paths": input_paths,
-            "prompt": prompt,
-            "size": [generated_image.width, generated_image.height],
-        }
-        if view_name:
+                return {**payload, "ok": False, "error": "view_name is required for extract_view."}
             payload["view_name"] = view_name
-        if detection is not None:
+            try:
+                detection: DetectedView = view_detector.detect(view_name=view_name, image=image)
+                result, crop_box = crop_detected_view(image, detection)
+            except (RuntimeError, ValueError) as exc:
+                return {**payload, "ok": False, "error": str(exc)}
             payload["box_2d"] = list(detection.box_2d)
+            payload["crop_box"] = list(crop_box)
             if detection.confidence is not None:
                 payload["confidence"] = detection.confidence
             if detection.reason:
                 payload["reason"] = detection.reason
-            if crop_box is not None:
-                payload["crop_box"] = list(crop_box)
-        if text_response:
-            payload["text_response"] = text_response
-        return payload
+        else:
+            return {**payload, "ok": False, "error": "operation must be extract_outline or extract_view."}
+
+        validate_generated_image(result)
+        save_generated_image(result, output_file)
+        return {**payload, "ok": True, "size": [result.width, result.height]}
 
     return image_editor
 
@@ -376,3 +321,141 @@ def make_inspect_step_model_tool(workspace: Workspace):
         }
 
     return inspect_step_model
+
+
+# ---------------------------------------------------------------------------
+# Workspace file tools and model runner.
+#
+# Every path is relative to the workspace folder, for example
+# "generated/model.py". A leading "/" is ignored, and Workspace.resolve_path
+# rejects any path that would end up outside the workspace.
+# ---------------------------------------------------------------------------
+
+IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+MAX_TEXT_CHARS = 30_000
+MAX_OUTPUT_CHARS = 4_000
+RUN_MODEL_TIMEOUT_SECONDS = 600
+RUN_MODEL_ARGS = [
+    "generated/model.py",
+    "--out-dir",
+    "artifacts",
+    "--export-stl",
+    "--export-projections",
+    "--report-path",
+    "artifacts/build_report.json",
+]
+
+
+def _tail(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    return "...(earlier output cut)...\n" + text[-limit:]
+
+
+def make_read_file_tool(workspace: Workspace):
+    @tool(parse_docstring=True)
+    def read_file(path: str):
+        """Read a file in the workspace. Images (png, jpg, webp) are shown to you; other files are returned as text.
+
+        Args:
+            path: Workspace path, for example input/reference.png or generated/model.py.
+        """
+        file = workspace.resolve_path(path)
+        if not file.is_file():
+            return f"Error: {path} does not exist."
+        mime_type = IMAGE_MIME_TYPES.get(file.suffix.lower())
+        if mime_type is not None:
+            return ImageContent(path=path, mime_type=mime_type, data=file.read_bytes())
+        text = file.read_text(encoding="utf-8", errors="replace")
+        if len(text) > MAX_TEXT_CHARS:
+            return text[:MAX_TEXT_CHARS] + f"\n...(cut: file has {len(text)} characters)"
+        return text
+
+    return read_file
+
+
+def make_write_file_tool(workspace: Workspace):
+    @tool(parse_docstring=True)
+    def write_file(path: str, content: str) -> str:
+        """Create or overwrite a text file in the workspace.
+
+        Args:
+            path: Workspace path, for example generated/model.py or review/fix_plan.json.
+            content: The full file content.
+        """
+        file = workspace.resolve_path(path)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+        return f"Wrote {path} ({len(content)} characters)."
+
+    return write_file
+
+
+def make_edit_file_tool(workspace: Workspace):
+    @tool(parse_docstring=True)
+    def edit_file(path: str, old_text: str, new_text: str) -> str:
+        """Replace one exact piece of text in a workspace file.
+
+        Args:
+            path: Workspace path, for example generated/model.py.
+            old_text: Text to replace. It must appear exactly once in the file.
+            new_text: Replacement text.
+        """
+        file = workspace.resolve_path(path)
+        if not file.is_file():
+            return f"Error: {path} does not exist."
+        text = file.read_text(encoding="utf-8")
+        count = text.count(old_text)
+        if count != 1:
+            return f"Error: old_text appears {count} times in {path}; it must appear exactly once."
+        file.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
+        return f"Edited {path}."
+
+    return edit_file
+
+
+def make_run_model_tool(workspace: Workspace):
+    @tool
+    def run_model() -> dict:
+        """Run generated/model.py to build the CAD model and export it.
+
+        Runs, from the workspace folder:
+        python generated/model.py --out-dir artifacts --export-stl --export-projections --report-path artifacts/build_report.json
+
+        Returns the exit code, the script's output and errors, and the files now in artifacts/.
+        """
+        script = workspace.root / "generated" / "model.py"
+        if not script.is_file():
+            return {"ok": False, "error": "generated/model.py does not exist. Write it with write_file first."}
+        try:
+            completed = subprocess.run(
+                [sys.executable, *RUN_MODEL_ARGS],
+                cwd=workspace.root,
+                capture_output=True,
+                text=True,
+                timeout=RUN_MODEL_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": f"model.py did not finish within {RUN_MODEL_TIMEOUT_SECONDS} seconds."}
+
+        artifacts_dir = workspace.root / "artifacts"
+        artifacts = sorted(
+            path.relative_to(workspace.root).as_posix()
+            for path in artifacts_dir.rglob("*")
+            if path.is_file()
+        )
+        return {
+            "ok": completed.returncode == 0,
+            "exit_code": completed.returncode,
+            "stdout": _tail(completed.stdout),
+            "stderr": _tail(completed.stderr),
+            "artifacts": artifacts,
+        }
+
+    return run_model

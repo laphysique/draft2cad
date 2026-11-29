@@ -9,12 +9,6 @@ from typing import Any
 from .workspace import Workspace
 
 
-SUBAGENT_NAMES = {
-    "cadquery-builder",
-    "render-verifier",
-}
-
-
 @dataclass(slots=True)
 class StopRunRequested(RuntimeError):
     reason: str
@@ -24,32 +18,19 @@ class StopRunRequested(RuntimeError):
 
 
 class ExecutionGuard:
+    """Stops the run when further builder/verifier rounds are unlikely to help."""
+
     def __init__(self, *, workspace: Workspace) -> None:
         self.workspace = workspace
-        self.task_run_to_agent: dict[str, str] = {}
         self.last_signature_by_agent: dict[str, str] = {}
         self.pending_stop_reason: str | None = None
 
-    def handle_event(self, event: dict[str, Any]) -> None:
-        event_type = event.get("event")
-        name = event.get("name")
-        run_id = event.get("run_id")
-        data = event.get("data", {})
+    def before_subagent(self) -> None:
+        if self.pending_stop_reason is not None:
+            raise StopRunRequested(self.pending_stop_reason)
 
-        if event_type == "on_tool_start" and name == "task" and run_id:
-            if self.pending_stop_reason is not None:
-                raise StopRunRequested(self.pending_stop_reason)
-
-            tool_input = data.get("input", {})
-            subagent = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
-            if isinstance(subagent, str) and subagent in SUBAGENT_NAMES:
-                self.task_run_to_agent[run_id] = subagent
-            return
-
-        if event_type == "on_tool_end" and name == "task" and run_id:
-            subagent = self.task_run_to_agent.pop(run_id, None)
-            if subagent is not None:
-                self._record_subagent_completion(subagent)
+    def after_subagent(self, subagent: str) -> None:
+        self._record_subagent_completion(subagent)
 
     def build_stop_message(self, reason: str | None = None) -> str:
         stop_reason = reason or self.pending_stop_reason or "The workflow stopped without a specific reason."

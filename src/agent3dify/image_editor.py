@@ -1,47 +1,22 @@
 from __future__ import annotations
 
+import base64
 import json
-import os
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Protocol
 
 from PIL import Image as PILImage
-from PIL import ImageStat
+from PIL import ImageOps, ImageStat
 
 
 SUPPORTED_VIEW_NAMES = {"front", "top", "right", "left", "bottom", "rear", "back", "isometric"}
 
 
-class ImageEditorBackend(Protocol):
-    def edit(self, *, prompt: str, images: list[PILImage.Image]) -> tuple[PILImage.Image, str | None]:
-        """Return the edited image and optional text response."""
-
-
 class ViewDetectorBackend(Protocol):
     def detect(self, *, view_name: str, image: PILImage.Image) -> "DetectedView":
         """Return the best detected bounding box for the requested view."""
-
-
-@dataclass(frozen=True, slots=True)
-class ImageEditResult:
-    output_path: str
-    prompt: str
-    width: int
-    height: int
-    text_response: str | None = None
-
-    def as_dict(self) -> dict:
-        payload = {
-            "ok": True,
-            "output_path": self.output_path,
-            "prompt": self.prompt,
-            "size": [self.width, self.height],
-        }
-        if self.text_response:
-            payload["text_response"] = self.text_response
-        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,18 +26,6 @@ class DetectedView:
     confidence: float | None = None
     reason: str | None = None
     raw_candidate: dict | None = None
-
-
-def _load_api_key() -> str | None:
-    return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-
-
-def _build_outline_prompt() -> str:
-    return (
-        "Edit this mechanical drawing image so that only the part outline and necessary geometry lines remain. "
-        "Remove dimension lines, arrows, dimension text, callouts, title blocks, notes, center marks, and other annotations. "
-        "Return a clean white-background technical image with dark geometry lines only."
-    )
 
 
 def _build_view_prompt(view_name: str) -> str:
@@ -78,35 +41,6 @@ def _build_view_prompt(view_name: str) -> str:
         "Coordinates must be normalized to 0-1000. "
         "If the requested view is not present, return {\"candidates\": []}."
     )
-
-
-def _build_custom_prompt(instruction: str) -> str:
-    normalized = instruction.strip()
-    if not normalized:
-        raise ValueError("instruction is required for operation='custom'")
-    return (
-        "Edit this mechanical drawing image according to the following instruction. "
-        "Preserve the technical drawing style unless the instruction says otherwise. "
-        f"Instruction: {normalized}"
-    )
-
-
-def build_image_edit_prompt(
-    *,
-    operation: str,
-    view_name: str | None = None,
-    instruction: str | None = None,
-) -> str:
-    normalized = operation.strip().lower()
-    if normalized == "extract_outline":
-        return _build_outline_prompt()
-    if normalized == "extract_view":
-        if not view_name:
-            raise ValueError("view_name is required for operation='extract_view'")
-        return _build_view_prompt(view_name)
-    if normalized == "custom":
-        return _build_custom_prompt(instruction or "")
-    raise ValueError(f"Unsupported operation: {operation}")
 
 
 def _strip_markdown_fences(text: str) -> str:
@@ -230,80 +164,48 @@ def parse_detection_response(response_text: str, *, view_name: str) -> DetectedV
     )
 
 
-class GoogleGenAIViewDetector:
-    def __init__(self, *, model: str, api_key: str | None = None) -> None:
+class ChatModelViewDetector:
+    """Find a view's bounding box with any LangChain chat model that accepts images."""
+
+    def __init__(self, *, model: str) -> None:
         self.model = model
-        self.api_key = api_key or _load_api_key()
+        self._chat_model = None
 
     def detect(self, *, view_name: str, image: PILImage.Image) -> DetectedView:
-        if not self.api_key:
-            raise RuntimeError("Set GEMINI_API_KEY or GOOGLE_API_KEY before using extract_view.")
+        from langchain.chat_models import init_chat_model
+        from langchain_core.messages import HumanMessage
 
-        import google.genai as genai
-        from google.genai import types
+        if self._chat_model is None:
+            self._chat_model = init_chat_model(self.model)
 
-        prompt = _build_view_prompt(view_name)
-        client = genai.Client(api_key=self.api_key)
-        response = client.models.generate_content(
-            model=self.model,
-            contents=[image, prompt],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_modalities=["TEXT"],
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-            ),
+        encoded = base64.b64encode(image_to_png_bytes(image)).decode("ascii")
+        message = HumanMessage(
+            content=[
+                {"type": "text", "text": _build_view_prompt(view_name)},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+            ]
         )
-        response_text = _extract_response_text(response)
-        if not response_text:
+        response = self._chat_model.invoke([message])
+        content = response.content
+        if isinstance(content, list):
+            content = "".join(block.get("text", "") if isinstance(block, dict) else str(block) for block in content)
+        response_text = str(content)
+        if not response_text.strip():
             raise RuntimeError("View detector returned an empty response.")
-        return parse_detection_response(response_text, view_name=view_name)
+        try:
+            return parse_detection_response(response_text, view_name=view_name)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"View detector did not return valid JSON: {exc}") from exc
 
 
-class GoogleGenAIImageEditor:
-    def __init__(self, *, model: str, api_key: str | None = None) -> None:
-        self.model = model
-        self.api_key = api_key or _load_api_key()
+def extract_outline(image: PILImage.Image, *, threshold: int = 208) -> PILImage.Image:
+    """Turn a drawing into pure black lines on white with a fixed brightness threshold.
 
-    def edit(self, *, prompt: str, images: list[PILImage.Image]) -> tuple[PILImage.Image, str | None]:
-        if not images:
-            raise ValueError("At least one input image is required.")
-        if not self.api_key:
-            raise RuntimeError("Set GEMINI_API_KEY or GOOGLE_API_KEY before using image_editor.")
-
-        import google.genai as genai
-        from google.genai import types
-
-        client = genai.Client(api_key=self.api_key)
-        response = client.models.generate_content(
-            model=self.model,
-            contents=[prompt, *images],
-            config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
-        )
-
-        text_response = getattr(response, "text", None)
-        for part in response.parts or []:
-            if getattr(part, "inline_data", None):
-                edited = part.as_image()
-                if edited is None:
-                    continue
-                return coerce_to_pil_image(edited), text_response
-
-        raise RuntimeError("image_editor did not receive an image in the model response.")
-
-
-def coerce_to_pil_image(image: object) -> PILImage.Image:
-    if isinstance(image, PILImage.Image):
-        return image.convert("RGBA")
-
-    pil_image = getattr(image, "_pil_image", None)
-    if isinstance(pil_image, PILImage.Image):
-        return pil_image.convert("RGBA")
-
-    image_bytes = getattr(image, "image_bytes", None)
-    if isinstance(image_bytes, bytes):
-        return PILImage.open(BytesIO(image_bytes)).convert("RGBA")
-
-    raise TypeError(f"Unsupported image type returned by image editor: {type(image)!r}")
+    This removes grey shading, scan noise and coloured backgrounds. It does not
+    remove dimension lines or text, which are drawn in the same ink as the part.
+    """
+    grayscale = ImageOps.autocontrast(image.convert("L"))
+    return grayscale.point(lambda pixel: 0 if pixel < threshold else 255, mode="L")
 
 
 def load_editor_input_images(paths: list[Path]) -> list[PILImage.Image]:
@@ -312,31 +214,6 @@ def load_editor_input_images(paths: list[Path]) -> list[PILImage.Image]:
         image = PILImage.open(path)
         images.append(image.convert("RGBA"))
     return images
-
-
-def _extract_response_text(response: object) -> str | None:
-    parts = getattr(response, "parts", None)
-    if isinstance(parts, list):
-        texts: list[str] = []
-        for part in parts:
-            text = getattr(part, "text", None)
-            if isinstance(text, str) and text.strip():
-                thought = getattr(part, "thought", None)
-                if isinstance(thought, bool) and thought:
-                    continue
-                texts.append(text)
-        if texts:
-            return "".join(texts)
-
-    parsed = getattr(response, "parsed", None)
-    if isinstance(parsed, dict | list):
-        return json.dumps(parsed, ensure_ascii=False)
-
-    text = getattr(response, "text", None)
-    if isinstance(text, str) and text.strip():
-        return text
-
-    return None
 
 
 def validate_generated_image(image: PILImage.Image) -> None:

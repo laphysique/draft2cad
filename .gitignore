@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 
 drawing_to_cad_workspace/
+.DS_Store
