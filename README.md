@@ -70,6 +70,19 @@ MODEL_SETTINGS='{"ollama": {"num_ctx": 32768}}'
 
 Raise `num_ctx` for Ollama models: the agents keep every image they read in their conversation, and a small context window silently drops the oldest messages.
 
+### Prompt caching (Claude)
+
+Each agent step resends the whole conversation, images included, so caching cuts most of the input cost. For Claude on the direct Anthropic API, turn it on in `MODEL_SETTINGS`:
+
+```bash
+MODEL_SETTINGS='{"anthropic": {"model_kwargs": {"cache_control": {"type": "ephemeral"}}}}'
+```
+
+- The API then caches the conversation up to its latest message on every request. This works because the agent loop only appends messages and never edits earlier ones.
+- The default cache lasts 5 minutes without use. `run_model` can take up to 10 minutes, so if builds are often slow, use `{"type": "ephemeral", "ttl": "1h"}` (cache writes cost more).
+- Merge it with other settings in the same JSON object, for example `{"ollama": {"num_ctx": 32768}, "anthropic": {"model_kwargs": {"cache_control": {"type": "ephemeral"}}}}`.
+- OpenAI and Gemini cache repeated prompt prefixes on their side without this setting. Ollama reuses processed context, which saves time rather than money.
+
 ## Demo
 
 ### Input
