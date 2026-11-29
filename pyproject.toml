@@ -1,10 +1,13 @@
 [project]
-name = "agent3dify"
+name = "draft2cad"
 version = "0.1.0"
-description = "Add your description here"
+description = "Convert 2D engineering drawings into CadQuery 3D models with an agent loop (fork of neka-nat/agent3dify)"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
-    { name = "neka-nat", email = "nekanat.stock@gmail.com" }
+    { name = "neka-nat", email = "nekanat.stock@gmail.com" },
+    { name = "laphysique" },
 ]
 requires-python = ">=3.13"
 dependencies = [
@@ -18,9 +21,17 @@ dependencies = [
     "rich>=14.3.3",
 ]
 
+[project.urls]
+Repository = "https://github.com/laphysique/draft2cad"
+Upstream = "https://github.com/neka-nat/agent3dify"
+
 [project.scripts]
-agent3dify = "agent3dify.cli:main"
+draft2cad = "agent3dify.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.8.15,<0.9.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# The Python package keeps its original name, src/agent3dify.
+module-name = "agent3dify"

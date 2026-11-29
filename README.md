@@ -1,8 +1,10 @@
-# agent3dify
+# draft2cad
 
 A tool for converting 2D drawings into 3D models using a combination of AI agents.
 
-This project is a development of [cad3dify](https://github.com/neka-nat/cad3dify) to an agent-based system. The root agent uses the following tools and subagents to operate:
+> **Credit:** draft2cad is a fork of [agent3dify](https://github.com/neka-nat/agent3dify) by [neka-nat](https://github.com/neka-nat), which itself grew out of their [cad3dify](https://github.com/neka-nat/cad3dify). The original design, prompts, CadQuery template and demo are their work. This fork replaces the deepagents dependency with its own agent loop and makes view extraction model-agnostic instead of calling Gemini directly. Released under the MIT License; see [LICENSE](LICENSE).
+
+The root agent uses the following tools and subagents to operate:
 
 - image_editor Tool
 - CadQuery Builder
@@ -35,13 +37,13 @@ cp .env.sample .env
 Run the agent with the default models:
 
 ```bash
-uv run agent3dify --drawing data/b9-1.png
+uv run draft2cad --drawing data/b9-1.png
 ```
 
 Run the agent with custom models:
 
 ```bash
-uv run agent3dify \
+uv run draft2cad \
   --drawing data/b9-1.png \
   --model openai:gpt-5 \
   --view-detector-model gemini-3-flash-preview \
